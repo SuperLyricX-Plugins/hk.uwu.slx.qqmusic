@@ -11,7 +11,7 @@ plugins {
 }
 
 android {
-    namespace = "com.example.slx.sample"
+    namespace = "hk.uwu.slx.qqmusic"
     compileSdk = 36
 
     defaultConfig {
@@ -37,9 +37,11 @@ dependencies {
     compileOnly("io.github.libxposed:api:102.0.0")
     compileOnly("org.luckypray:dexkit:2.3.1")
 
-    // Add pure-JVM libraries to BOTH `implementation` and `slxpBundle` if you want them packed into classes.dex:
-    // implementation("...")
-    // slxpBundle("...")
+    compileOnly("androidx.annotation:annotation:1.9.1")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("com.github.HChenX:SuperLyricX:1.0.0")
+    testImplementation("org.json:json:20250517")
 }
 
 abstract class PackageSlxpTask : DefaultTask() {
@@ -265,11 +267,9 @@ abstract class PluginLicenseHeaderTask : DefaultTask() {
 
 private val defaultTemplateLicenseHeader = """
 /*
- * Copyright (c) 2026 HChenX
+ * Copyright (C) 2025-2026 HChenX
  *
- * Licensed under the MIT License. See LICENSE in the project root for details.
- *
- * SPDX-License-Identifier: MIT
+ * SPDX-License-Identifier: GPL-3.0-only
  */
 """.trimIndent()
 
