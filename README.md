@@ -1,14 +1,14 @@
 # QQ音乐 · SuperLyricX
 
-通过Hook的方式为SuperLyricX 提供 QQ音乐 的歌词
+在 QQ 音乐中播放歌曲时，插件会将当前歌曲的同步歌词直接提交给 SuperLyricX。QQ 音乐加载了逐字时间、译文或罗马音时，插件也会一并提交。
 
-`hk.uwu.slx.qqmusic` 在 QQ 音乐加载歌词时识别歌曲 ID，由 SuperLyricX 的插件进程请求同步歌词、译文和罗马音。无法取得歌曲 ID 时，按歌名、歌手和时长在 QQ 音乐中匹配候选。搜索落空或请求失败时交回 SuperLyricX 处理。
+从 1.0.1 起，插件改用纯 Hook 模式（`APP_HOOK`），通过 SuperLyricX 提供的 DexKit 定位当前播放的歌词回调。插件不再单独联网搜词；如果 QQ 音乐没有加载到歌词，插件就不显示歌词。
 
 ## 使用
 
 1. 在 SuperLyricX 插件页点击 `+`，导入 `.slxp` 并启用。
 2. 确认 LSPosed 作用域包含 QQ 音乐（`com.tencent.qqmusic`），完全退出并重新打开 QQ 音乐。
-3. 联网播放歌曲。需要校准播放延迟时，在插件设置中开启歌词偏移校准。
+3. 播放歌曲。如果歌词与声音不同步，可在插件设置中开启「启用歌词偏移校准」。
 
 ## 本地构建
 

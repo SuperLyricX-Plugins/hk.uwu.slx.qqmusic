@@ -1,6 +1,7 @@
 .gradle/
 .kotlin/
 .idea/
+.narrafork/attached/
 build/
 local.properties
 *.iml

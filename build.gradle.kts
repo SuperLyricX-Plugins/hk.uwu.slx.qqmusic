@@ -37,11 +37,8 @@ dependencies {
     compileOnly("io.github.libxposed:api:102.0.0")
     compileOnly("org.luckypray:dexkit:2.3.1")
 
-    compileOnly("androidx.annotation:annotation:1.9.1")
-
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.github.HChenX:SuperLyricX:1.0.0")
-    testImplementation("org.json:json:20250517")
 }
 
 abstract class PackageSlxpTask : DefaultTask() {

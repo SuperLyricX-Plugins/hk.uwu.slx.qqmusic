@@ -6,121 +6,208 @@
 
 package hk.uwu.slx.qqmusic
 
-import com.hchen.superlyricx.plugin.api.*
-import org.json.JSONArray
-import org.json.JSONObject
+import com.hchen.superlyricx.plugin.api.PluginLyricLine
+import com.hchen.superlyricx.plugin.api.PluginLyricWord
+import com.hchen.superlyricx.plugin.api.TrackSnapshot
 import org.junit.Assert.*
 import org.junit.Test
 
 class QQMusicTest {
-    private val song = QqSong("001Qu4I30nRtz1", 423, "Star", "Mira")
-    private val other = "003aAYrm3GE0Ac"
-    private val track = TrackSnapshot(QQ_PACKAGE, "423", song.title, song.artist, durationMs = 120000)
+    private val song = QqSong(423, "001Qu4I30nRtz1", "Star", "Mira")
+    private val track = TrackSnapshot(QQ_PACKAGE, "423", song.title, song.artist, durationMs = 120000, isPlaying = true)
 
-    @Test fun readsSongInfoAndOnlyForwardsTrackFields() {
-        val found = QqSong.read("SongInfo{mid=${song.mid}, name=other}", "id=423 name=Star singer=Mira·Album next=unused")
-        assertEquals(song, found)
-        assertEquals(song, QqSong.decode(found!!.encode()))
-        assertEquals(setOf("mid", "id", "title", "artist"), JSONObject(found.encode()).keys().asSequence().toSet())
-        assertNull(QqSong.read("SongInfo{mid=12345678901234, id=0}", ""))
-        assertNull(qqMid("abcd_123456789"))
-        assertNull(QqSong.decode("not json"))
+    @Test fun readsSongInfoFromCurrentPlayer() {
+        val raw = "SongInfo{id=423,type=0,tmpPlayKey=,mid=${song.mid},mediaMid=other,name=Star}"
+        val short = "type = 0 id = 423 name = Star singer = Mira·Album tmpPlayKey = 0 enableTuningEffect = false"
+        assertEquals(song, QqSong.read(raw, short))
+        assertEquals(song.copy(mid = null), QqSong.read("SongInfo{id=423,mid=}", short))
+        assertNull(QqSong.read(raw, ""))
     }
 
-    @Test fun currentSessionWinsOverStaleAnchor() {
-        val inbox = SongInbox()
-        inbox.offer(song)
-        assertEquals(song, inbox.match(track, 0))
-        assertEquals(song, inbox.match(track.copy(mediaId = "qq:${song.mid}"), 0))
-        assertEquals(other, inbox.match(track.copy(mediaId = other), 0)?.mid)
-        assertNotEquals(song.mid, inbox.match(track.copy(mediaId = "424"), 0)?.mid)
-        assertNull(inbox.match(track.copy(mediaId = null, title = "New song"), 0))
-        assertEquals(song, inbox.match(track.copy(mediaId = null), 0))
+    @Test fun rejectsStaleAndForeignSessionsEvenWhenTitlesMatch() {
+        assertTrue(song.matches(track))
+        assertTrue(song.matches(track.copy(mediaId = "qq:${song.mid}")))
+        assertFalse(song.matches(track.copy(mediaId = "424")))
+        assertFalse(song.matches(track.copy(mediaId = "003aAYrm3GE0Ac")))
+        assertFalse(song.matches(track.copy(packageName = "other")))
+        assertTrue(song.matches(track.copy(mediaId = null)))
+        assertFalse(song.matches(track.copy(mediaId = null, artist = "Nova")))
+        assertFalse(song.matches(track.copy(mediaId = null, title = "Moon")))
     }
 
-    @Test fun excludesLiveAndKeepsOrderAcrossSingerShapes() {
-        val songs = JSONArray("""[
-            {"mid":"000abc00123456","title":"Star (Live)","singer":"Mira","interval":120},
-            {"mid":"${song.mid}","title":"Star","singer":[{"name":"Mira"}],"interval":120},
-            {"songmid":"$other","songname":"Star","singers":["Mira"],"interval":120}
-        ]""")
-        assertEquals(listOf(song.mid, other), rankSongs(songs, track).map { it.mid })
+    private val next = song.copy(id = 424, mid = "003aAYrm3GE0Ac", title = "Moon")
+    private val nextTrack = track.copy(mediaId = "424", title = next.title)
+    private val full = Lyrics.Loaded(listOf(QqLine("星空", 1000, 2000, "Stars", "xing kong")))
+
+    @Test fun latePreviousSongDoesNotCancelTheNewSongsRetry() {
+        val playback = QQPlayback()
+        playback.update(next, null)
+        val current = playback.offer(next, full)!!
+        assertFalse(playback.matches(current, track))
+        val stale = playback.offer(song, Lyrics.Empty)!!
+        assertFalse(playback.matches(stale, track))
+        assertTrue(playback.matches(current, nextTrack))
+        playback.accepted(current, nextTrack)
+        assertFalse(playback.pending(current))
     }
 
-    @Test fun directRequestKeepsBothSidecarsAndCachesOnlySuccess() {
-        val resolver = QQMusicResolver()
-        resolver.onAppHookMessage(QQ_PACKAGE, SONG_ACTION, song.encode())
-        var calls = 0
-        val ctx = Context(track) { body ->
-            calls++
-            val params = body.getJSONObject("req_0").getJSONObject("param")
-            assertEquals(song.mid, params.getString("songMID"))
-            assertEquals(song.id, params.getLong("songID"))
-            JSONObject().put("lyric", "4142").put("trans", "Q0Q=").put("roma", "[0,1000]voice")
-        }
-        val doc = (resolver.resolve(ctx) as ResolveResult.Handled).doc
+    @Test fun callbackBeforeSessionAndReturnWithoutAnotherCallback() {
+        val playback = QQPlayback()
+        playback.update(song, null)
+        val early = playback.offer(next, full)!!
+        assertFalse(playback.matches(early, nextTrack))
+        val current = playback.update(next.copy(mid = null), null)!!
+        assertFalse(playback.pending(early))
+        assertTrue(playback.matches(current, nextTrack))
+        playback.accepted(current, nextTrack)
+        assertNull(playback.update(next, "[00:01.00]星空"))
+        assertNull(playback.offer(next, Lyrics.Empty))
+        playback.update(song, null)
+        val replay = playback.update(next, null)!!
+        assertSame(full, replay.lyrics)
+        assertTrue(playback.matches(replay, nextTrack))
+        assertFalse(playback.matches(replay, track))
+    }
+
+    @Test fun clearedSessionBlocksStaleHostUntilPlaybackResumes() {
+        val playback = QQPlayback()
+        playback.update(song, null)
+        val early = playback.offer(song, full)!!
+        playback.update(null, null)
+        assertFalse(playback.matches(early, track))
+        val resumed = playback.update(song, null)!!
+        assertTrue(playback.matches(resumed, track))
+        assertFalse(playback.pending(early))
+    }
+
+    @Test fun mediaSessionLyricsAreReplacedOnlyByFullLyrics() {
+        val playback = QQPlayback()
+        val lrc = "[00:01.00]星空"
+        val fallback = playback.update(song.copy(mid = null), lrc)!!
+        assertEquals(Lyrics.Session(lrc), fallback.lyrics)
+        assertTrue(playback.matches(fallback, track))
+        playback.accepted(fallback, track)
+        assertNull(playback.update(song, lrc))
+        assertNull(playback.offer(song, Lyrics.Empty))
+        val upgraded = playback.offer(song, full)!!
+        assertTrue(playback.matches(upgraded, track))
+        assertNull(playback.update(song, lrc))
+        assertFalse(playback.pending(fallback))
+    }
+
+    @Test fun preloadWaitsForSessionAndCannotReplaceCurrentLyrics() {
+        val playback = QQPlayback()
+        playback.update(song, null)
+        assertNull(playback.offer(next, full, preload = true))
+        assertNull(playback.onPlaying(true))
+        val loaded = playback.update(next, null)!!
+        assertSame(full, loaded.lyrics)
+        assertFalse(playback.matches(loaded, track))
+        assertTrue(playback.matches(loaded, nextTrack))
+        playback.accepted(loaded, nextTrack)
+        assertNull(playback.offer(next, full.copy(rows = emptyList()), preload = true))
+        assertNull(playback.offer(next, full))
+    }
+
+    @Test fun pauseAndResumeRequireBothPlayerAndHostToBePlaying() {
+        val playback = QQPlayback()
+        playback.update(song, null)
+        playback.onPlaying(true)
+        val original = playback.offer(song, full)!!
+        assertFalse(playback.matches(original, track.copy(isPlaying = false)))
+        playback.accepted(original, track)
+        assertNull(playback.onPlaying(false))
+        assertFalse(playback.matches(original, track))
+        val resumed = playback.onPlaying(true)!!
+        assertSame(full, resumed.lyrics)
+        assertFalse(playback.matches(resumed, track.copy(isPlaying = false)))
+        assertTrue(playback.matches(resumed, track))
+        playback.accepted(resumed, track)
+        assertNull(playback.onPlaying(true))
+    }
+
+    @Test fun interruptedSwitchResumesOnlyTheNewSong() {
+        val playback = QQPlayback()
+        playback.update(song, null)
+        playback.onPlaying(false)
+        val old = playback.offer(song, full)!!
+        assertFalse(playback.matches(old, track))
+        playback.offer(next, full, preload = true)
+        val paused = playback.update(next, null)!!
+        assertFalse(playback.matches(paused, nextTrack))
+        val resumed = playback.onPlaying(true)!!
+        assertFalse(playback.pending(paused))
+        assertFalse(playback.matches(old, track))
+        assertTrue(playback.matches(resumed, nextTrack))
+    }
+
+    @Test fun sessionRefreshIgnoresLyricLinesButRecoversAfterHostResets() {
+        val playback = QQPlayback()
+        playback.update(song, null)
+        val first = track.copy(album = "Album", artHash = 1L)
+        playback.accepted(playback.offer(song, full)!!, first)
+        assertNull(playback.refresh { nextTrack })
+        assertNull(playback.refresh { first.copy(title = "星空", artHash = 0L) })
+        val art = first.copy(artHash = 65535L)
+        val afterArt = playback.refresh { art }!!
+        assertTrue(playback.matches(afterArt, art))
+        playback.accepted(afterArt, art)
+        assertNull(playback.refresh { art })
+        val album = art.copy(album = "New Album")
+        playback.accepted(playback.refresh { album }!!, album)
+        val duration = album.copy(durationMs = album.durationMs + 3000)
+        playback.accepted(playback.refresh { duration }!!, duration)
+        val lost = playback.refresh { null }!!
+        assertFalse(playback.matches(lost, null))
+        assertTrue(playback.matches(lost, duration))
+    }
+
+    @Test fun lateHostCanRecoverAfterRetriesWithoutAnotherLyricCallback() {
+        val playback = QQPlayback()
+        playback.onPlaying(true)
+        val initial = playback.update(song, "[00:01.00]星空")!!
+        assertFalse(playback.matches(initial, null))
+        playback.retriesExhausted(initial)
+        val retry = playback.onPlaying(true)!!
+        assertFalse(playback.pending(initial))
+        assertNull(playback.onPlaying(true))
+        playback.retriesExhausted(retry)
+        val ready = playback.update(song, null)!!
+        assertTrue(playback.matches(ready, track))
+        playback.accepted(ready, track)
+        assertNull(playback.update(song, null))
+        assertNull(playback.onPlaying(true))
+    }
+
+    @Test fun usesSongInfoWhenNotificationTitleIsMissingOrShowsLyrics() {
+        val first = track.copy(title = "", artist = "")
+        assertEquals(track, song.metadata(first))
+        assertEquals(track, song.metadata(track.copy(title = "星空")))
+        assertEquals(track, song.copy(title = "", artist = "").metadata(track))
+        val playback = QQPlayback()
+        val missing = playback.update(song.copy(title = ""), "[00:01.00]星空")!!
+        val corrected = playback.update(song, null)!!
+        assertFalse(playback.pending(missing))
+        assertEquals(song.title, corrected.song.metadata(first).title)
+        assertEquals(missing.lyrics, corrected.lyrics)
+    }
+
+    @Test fun keepsAbsoluteWordTimingAndBothSidecars() {
+        val row = QqLine("星空", 3000, 1500, "Stars", "xing kong", listOf(
+            QqWord("星", 3100, 500), QqWord("空", 3600, 900),
+        ))
+        val doc = song.document(track, listOf(row))!!
         assertEquals("qq:${song.mid}", doc.lyricId)
-        assertEquals(PluginLyricLine(0, 1000, "AB", "CD", "voice"), doc.lines.single())
-        assertTrue(resolver.resolve(ctx) is ResolveResult.Handled)
-        assertEquals(1, calls)
+        assertEquals(PluginLyricLine(3000, 4500, "星空", "Stars", "xing kong", listOf(
+            PluginLyricWord("星", 3100, 3600), PluginLyricWord("空", 3600, 4500),
+        )), doc.lines.single())
     }
 
-    @Test fun onlyConfirmedEmptyDirectResponsesAreInstrumental() {
-        val resolver = QQMusicResolver()
-        val direct = track.copy(mediaId = song.mid)
-        assertTrue(resolver.resolve(Context(direct) { JSONObject().put("lyric", "") }) is ResolveResult.ExplicitNoLyrics)
-        assertTrue(resolver.resolve(Context(direct) { JSONObject() }) is ResolveResult.Proceed)
-        assertTrue(resolver.resolve(Context(direct) { JSONObject().put("lyric", "!") }) is ResolveResult.Proceed)
-        assertTrue(resolver.resolve(Context(direct) { null }) is ResolveResult.Proceed)
-    }
-
-    @Test fun failedFirstCandidateDoesNotSuppressSecond() {
-        val resolver = QQMusicResolver()
-        resolver.onAppHookMessage(QQ_PACKAGE, SONG_ACTION, song.copy(mid = "").encode())
-        val ctx = Context(track) { body ->
-            val req = body.getJSONObject("req_0")
-            if (req.getString("method") == "DoSearchForQQMusicLite") {
-                val items = JSONArray(listOf(song.mid, other).map { mid ->
-                    JSONObject().put("mid", mid).put("title", song.title).put("singer", song.artist).put("interval", 120)
-                })
-                JSONObject().put("body", JSONObject().put("item_song", items))
-            } else {
-                val mid = req.getJSONObject("param").getString("songMID")
-                JSONObject().put("lyric", if (mid == song.mid) "" else "[0,1000]OK")
-            }
-        }
-        assertEquals("qq:$other", (resolver.resolve(ctx) as ResolveResult.Handled).doc.lyricId)
-    }
-
-    private class Context(override val track: TrackSnapshot, val reply: (JSONObject) -> JSONObject?) : TrackResolveContext {
-        override val trackEpoch = 1L
-        override val isCancelled = false
-        override val core: CoreEngineFacade get() = error("Unexpected core call")
-        override val logger: PluginLogger get() = error("Unexpected error")
-        override val http = object : PluginHttpClient {
-            override fun execute(request: PluginHttpRequest): PluginHttpResponse {
-                val data = reply(JSONObject(request.body!!.decodeToString()))
-                val json = JSONObject().put("req_0", JSONObject().put("code", 0).put("data", data))
-                return PluginHttpResponse(if (data == null) 503 else 200, emptyMap(), json.toString().encodeToByteArray())
-            }
-        }
-        override val parser = object : PluginLyricParser {
-            override fun parse(rawText: String, format: LyricFormatHint, title: String, artist: String, album: String, durationMs: Long, lyricId: String?) =
-                PluginLyricDoc(listOf(PluginLyricLine(0, 1000, rawText.substringAfter(']'))))
-            override fun parseBytes(rawBytes: ByteArray, format: LyricFormatHint, title: String, artist: String, album: String, durationMs: Long, lyricId: String?) =
-                if (rawBytes.isEmpty()) null else parse(rawBytes.decodeToString(), format, title, artist, album, durationMs, lyricId)
-            override fun mergeTranslation(primary: PluginLyricDoc, translation: PluginLyricDoc) =
-                primary.copy(lines = primary.lines.map { it.copy(translation = translation.lines.single().text) })
-        }
-        override val config = object : PluginConfig {
-            override fun getBoolean(key: String, defaultValue: Boolean) = defaultValue
-            override fun getInt(key: String, defaultValue: Int) = defaultValue
-            override fun getLong(key: String, defaultValue: Long) = defaultValue
-            override fun getString(key: String, defaultValue: String) = defaultValue
-            override fun putBoolean(key: String, value: Boolean) = error("Unexpected write")
-            override fun putInt(key: String, value: Int) = error("Unexpected write")
-            override fun putLong(key: String, value: Long) = error("Unexpected write")
-            override fun putString(key: String, value: String) = error("Unexpected write")
-        }
+    @Test fun handlesLastLrcLineAndMissingChannels() {
+        val rows = listOf(QqLine("First", 1000, 0), QqLine(" ", 4000, 500), QqLine("Last", 4500, 999999))
+        assertEquals(listOf(PluginLyricLine(1000, 4000, "First"), PluginLyricLine(4500, 120000, "Last")),
+            song.document(track, rows)!!.lines)
+        assertNull(song.document(track, listOf(QqLine(" ", 0, 1000))))
+        assertNull(song.document(track, emptyList()))
     }
 }
